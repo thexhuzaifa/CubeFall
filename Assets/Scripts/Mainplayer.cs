@@ -103,11 +103,8 @@ public class Mainplayer : MonoBehaviour
         gameOverUI.SetActive(true);
         Time.timeScale = 0;
 
-        if (count == 3)
-        {
-            count = 0;
-            GameObject.Find("Ads").GetComponent<Ads>().ShowInterstitialAd();
-        }
+        // Interstitial on the game over screen (frequency and cooldown in AdsConfig).
+        AdsManager.OnGameOver();
         
     }
 
