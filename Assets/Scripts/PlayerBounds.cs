@@ -35,6 +35,12 @@ public class PlayerBounds : MonoBehaviour
 
     }
 
+    // Called after a rewarded revive so falling off the bottom counts again.
+    public void ResetGameOver()
+    {
+        gameover = false;
+    }
+
     private void checkBounds()
     {
         Vector2 temp = transform.position;

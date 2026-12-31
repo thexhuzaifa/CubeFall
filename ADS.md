@@ -8,12 +8,13 @@ All ad code is in `Assets/Scripts/AdsManager.cs`; IDs and limits in `Assets/Scri
 - Interstitial: every 2nd game over, at least 45 s apart (AdsConfig).
 - Failed loads retry automatically; every load/show error is logged with
   `[AdsManager]` and its error code (`adb logcat -s Unity`).
+- Rewarded: "Continue (Watch Ad)" on the game over screen, once per run,
+  revives the player on a safe platform with the score kept.
+- Banner: top of the Home screen only.
 - Development Build = Google test ads automatically. Release = real IDs.
 
 ## Still to do in AdMob
-1. Create a **Rewarded** ad unit and a **Banner** ad unit for this app and paste
-   their IDs into `AdsConfig.cs`. Until then, release builds show no rewarded
-   ads or banner (only the interstitial).
+1. Done: Rewarded and Banner unit IDs are in `AdsConfig.cs` (Dec 31 2026).
 2. Privacy & messaging: create a **GDPR message** (and US states message) for
    this app so the consent form can show.
 3. Put `app-ads.txt` (in this repo) at the root of the developer website that

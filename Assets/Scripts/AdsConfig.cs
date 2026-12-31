@@ -8,13 +8,11 @@ public static class AdsConfig
     // Real interstitial unit (already existed in the client's AdMob account).
     public const string AndroidInterstitialId = "ca-app-pub-6028427207205871/4188063531";
 
-    // TODO: create a Rewarded ad unit for this app in AdMob and paste its ID here.
-    // While empty, release builds show no rewarded ads (the Continue button stays hidden).
-    public const string AndroidRewardedId = "";
+    // Rewarded unit (created Dec 31 2026).
+    public const string AndroidRewardedId = "ca-app-pub-6028427207205871/3812459631";
 
-    // TODO: create a Banner ad unit for this app in AdMob and paste its ID here.
-    // While empty, release builds show no banner.
-    public const string AndroidBannerId = "";
+    // Banner unit (created Dec 31 2026).
+    public const string AndroidBannerId = "ca-app-pub-6028427207205871/3860561096";
 
     // Build Settings scene indexes where a banner is allowed (menus only, never gameplay).
     public static readonly int[] BannerSceneIndexes = { 0 };
