@@ -5,9 +5,11 @@ using UnityEngine;
 /// Game screen only (AdsManager adds it when the Game scene loads).
 ///
 /// Keeps the game above the bottom banner so the banner never covers the
-/// play area or the controls:
-///   - the main camera draws only in the part of the screen above the banner
-///     (the whole level stays visible, a little smaller, top spikes included);
+/// play area or the controls, without any black strip:
+///   - the camera zooms out a little and moves down, so the whole level
+///     (top spikes included) fits in the part of the screen above the banner;
+///   - the scrolling background grows by the same amount, so the game's own
+///     background fills the whole screen, behind the banner too;
 ///   - UI anchored to the bottom of the screen (the left/right touch areas)
 ///     moves up by the banner height.
 /// When there is no banner (not loaded, no fill), everything is as before.
@@ -22,8 +24,13 @@ public class BannerSpace : MonoBehaviour
     }
 
     Camera gameCamera;
-    Rect originalViewport;
-    Camera fillCamera;   // clears the strip under the game to black
+    float originalSize;
+    Vector3 originalCameraPosition;
+
+    Transform background;
+    Vector3 originalBackgroundScale;
+    Vector3 originalBackgroundPosition;
+
     readonly List<BottomUi> bottomUi = new List<BottomUi>();
     int appliedPx = -1;
     int appliedScreenHeight;
@@ -31,7 +38,19 @@ public class BannerSpace : MonoBehaviour
     void Start()
     {
         gameCamera = Camera.main;
-        if (gameCamera != null) originalViewport = gameCamera.rect;
+        if (gameCamera != null)
+        {
+            originalSize = gameCamera.orthographicSize;
+            originalCameraPosition = gameCamera.transform.position;
+        }
+
+        var scroller = FindFirstObjectByType<BGscroll>();
+        if (scroller != null)
+        {
+            background = scroller.transform;
+            originalBackgroundScale = background.localScale;
+            originalBackgroundPosition = background.position;
+        }
 
         foreach (var canvas in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
@@ -45,17 +64,25 @@ public class BannerSpace : MonoBehaviour
                     bottomUi.Add(new BottomUi { rect = rect, position = rect.anchoredPosition, canvas = canvas });
             }
         }
-        Debug.Log("[AdsManager] BannerSpace ready: " + bottomUi.Count + " bottom UI items");
+        Debug.Log("[AdsManager] BannerSpace ready: " + bottomUi.Count + " bottom UI items, background " +
+                  (background != null ? "found" : "not found"));
+    }
+
+    /// <summary>Banner height plus a small gap, in screen pixels (0 = no banner).</summary>
+    public static int ReservedPixels
+    {
+        get
+        {
+            int px = AdsManager.BannerHeightPixels;
+            if (px <= 0) return 0;
+            float dpi = Screen.dpi > 0 ? Screen.dpi : 320f;
+            return px + Mathf.RoundToInt(dpi * AdsConfig.BannerGapInches);
+        }
     }
 
     void LateUpdate()
     {
-        int px = AdsManager.BannerHeightPixels;
-        if (px > 0)
-        {
-            float dpi = Screen.dpi > 0 ? Screen.dpi : 320f;
-            px += Mathf.RoundToInt(dpi * AdsConfig.BannerGapInches);
-        }
+        int px = ReservedPixels;
 
         // UI: applied every frame because a canvas' scale can change after start.
         foreach (var ui in bottomUi)
@@ -69,35 +96,43 @@ public class BannerSpace : MonoBehaviour
         appliedPx = px;
         appliedScreenHeight = Screen.height;
 
-        if (gameCamera != null)
+        float cut = Mathf.Clamp(px / (float)Mathf.Max(1, Screen.height), 0f, 0.3f);
+        float zoom = 1f / (1f - cut);
+
+        if (gameCamera != null && gameCamera.orthographic)
         {
-            float cut = Mathf.Clamp(px / (float)Mathf.Max(1, Screen.height), 0f, 0.3f);
-            gameCamera.rect = new Rect(originalViewport.x, originalViewport.y + cut,
-                                       originalViewport.width, originalViewport.height - cut);
+            float size = originalSize * zoom;
+            // Keep the top edge where it was; the extra view goes at the bottom, under the banner.
+            Vector3 p = originalCameraPosition;
+            p.y = originalCameraPosition.y + originalSize - size;
+            gameCamera.orthographicSize = size;
+            gameCamera.transform.position = p;
+
+            if (background != null)
+            {
+                background.localScale = new Vector3(originalBackgroundScale.x * zoom,
+                                                    originalBackgroundScale.y * zoom,
+                                                    originalBackgroundScale.z);
+                Vector3 b = originalBackgroundPosition;
+                b.y += p.y - originalCameraPosition.y;
+                background.position = b;
+            }
         }
 
-        SetFillCamera(px > 0);
         Debug.Log("[AdsManager] Game area moved up by " + px + " px for the banner");
-    }
-
-    void SetFillCamera(bool on)
-    {
-        if (on && fillCamera == null && gameCamera != null)
-        {
-            var go = new GameObject("BannerStripCamera");
-            go.transform.SetParent(transform, false);
-            fillCamera = go.AddComponent<Camera>();
-            fillCamera.clearFlags = CameraClearFlags.SolidColor;
-            fillCamera.backgroundColor = Color.black;
-            fillCamera.cullingMask = 0;
-            fillCamera.depth = gameCamera.depth - 1;
-            fillCamera.orthographic = true;
-        }
-        if (fillCamera != null) fillCamera.enabled = on;
     }
 
     void OnDestroy()
     {
-        if (gameCamera != null) gameCamera.rect = originalViewport;
+        if (gameCamera != null)
+        {
+            gameCamera.orthographicSize = originalSize;
+            gameCamera.transform.position = originalCameraPosition;
+        }
+        if (background != null)
+        {
+            background.localScale = originalBackgroundScale;
+            background.position = originalBackgroundPosition;
+        }
     }
 }

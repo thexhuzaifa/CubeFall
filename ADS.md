@@ -1,4 +1,4 @@
-# Ads setup (AdMob), Cube Fall v1.9 (10)
+# Ads setup (AdMob), Cube Fall v2.0 (11)
 
 Ads were redone from scratch on Jan 2 2027. All ad code is in three files:
 
@@ -19,9 +19,9 @@ Ads were redone from scratch on Jan 2 2027. All ad code is in three files:
 ## Where ads show
 | Ad | Where |
 |---|---|
-| Banner (adaptive) | Home: top. Game: bottom, the whole time. The play area and the left/right touch areas move up so the game starts just above the banner and nothing sits under it. |
+| Banner (adaptive) | Game screen only, at the bottom, the whole time (none on Home). The camera zooms out a little so the whole level sits above the banner, the game's own background fills the space behind it, and the left/right touch areas move up. |
 | Interstitial | Game over screen, every 2nd game over, at least 30 s after the last full-screen ad. |
-| Rewarded | "Continue" button with an AD icon, right under the score on the game over screen (Restart, Home, Exit move down). Once per run. Revives the player on a safe platform, score kept. Shows only while an ad is ready. |
+| Rewarded | "Continue" button with an AD icon, right under the score on the game over box (score moved up, Restart/Home/Exit move down, the whole box shrinks to fit small screens). Once per run. Revives the player on a safe platform, score kept. Shows only while an ad is ready. |
 
 ## Ad units (AdMob app "Cube Fall", ca-app-pub-6028427207205871~3195526006)
 - Banner `ca-app-pub-6028427207205871/3860561096`

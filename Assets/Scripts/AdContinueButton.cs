@@ -5,13 +5,16 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// "Continue" button with an AD icon on the game over panel (rewarded ad).
+/// "Continue" button with an AD icon on the game over box (rewarded ad), and
+/// the layout of that box.
 ///
-/// The button is made at runtime by copying the panel's Restart button, so no
-/// scene edit is needed. It takes Restart's place right under the score, and
-/// Restart, Home and Exit move down while it shows. It is visible only while a
-/// rewarded ad is ready (it appears by itself if the ad loads while the panel
-/// is open).
+/// The button is made at runtime by copying the box's Restart button, so no
+/// scene edit is needed. Layout, top to bottom: title, score (moved up a
+/// little), Continue, then Restart, Home and Exit (moved down while Continue
+/// shows). The whole box shrinks to fit the screen above the banner, so
+/// nothing is cut off on small or short screens. Continue is visible only
+/// while a rewarded ad is ready (it appears by itself if the ad loads while
+/// the box is open).
 ///
 ///   AdContinueButton.Offer(gameOverUI, "restart", Revive);   // offer it
 ///   AdContinueButton.Withdraw(gameOverUI);                    // hide it
@@ -31,6 +34,11 @@ public class AdContinueButton : MonoBehaviour
     bool layoutOpen;
     float shift;
     readonly List<Moved> movedButtons = new List<Moved>();
+
+    RectTransform box;          // the game over box (parent of Restart)
+    RectTransform boxParent;    // the full-screen canvas area around it
+    Canvas canvas;
+    Vector3 boxScale = Vector3.one;
 
     static Sprite iconSprite;
 
@@ -62,6 +70,7 @@ public class AdContinueButton : MonoBehaviour
         bool show = offered && (waitingForAd || AdsManager.IsRewardedReady);
         if (button.gameObject.activeSelf != show) button.gameObject.SetActive(show);
         SetLayout(show);
+        FitBoxToScreen();
     }
 
     // Restart, Home and Exit move down to make room while Continue shows.
@@ -72,6 +81,35 @@ public class AdContinueButton : MonoBehaviour
         foreach (var m in movedButtons)
             if (m.rect != null)
                 m.rect.anchoredPosition = open ? m.position - new Vector2(0f, shift) : m.position;
+    }
+
+    // Shrinks the whole box (never grows it) so it fits the screen above the banner.
+    void FitBoxToScreen()
+    {
+        if (box == null || boxParent == null) return;
+
+        float scaleFactor = canvas != null && canvas.scaleFactor > 0f ? canvas.scaleFactor : 1f;
+        float bannerUnits = BannerSpace.ReservedPixels / scaleFactor;
+
+        Rect area = boxParent.rect;
+        float availableWidth = area.width * 0.94f;
+        float availableHeight = (area.height - 2f * bannerUnits) * 0.94f;
+
+        // Content height: the box itself, plus whatever sticks out below it.
+        float top = box.rect.height * 0.5f;
+        float bottom = -box.rect.height * 0.5f;
+        foreach (var m in movedButtons)
+        {
+            if (m.rect == null) continue;
+            float y = m.rect.anchoredPosition.y - m.rect.rect.height * 0.5f;
+            if (y < bottom) bottom = y;
+        }
+        float contentHeight = top - bottom;
+        float contentWidth = box.rect.width;
+        if (contentHeight <= 1f || contentWidth <= 1f) return;
+
+        float fit = Mathf.Min(1f, availableWidth / contentWidth, availableHeight / contentHeight);
+        box.localScale = new Vector3(boxScale.x * fit, boxScale.y * fit, boxScale.z);
     }
 
     void OnClick()
@@ -114,13 +152,33 @@ public class AdContinueButton : MonoBehaviour
         }
 
         var templateRect = template.GetComponent<RectTransform>();
-        float height = templateRect != null && templateRect.rect.height > 1f ? templateRect.rect.height : 54f;
-        self.shift = height * 1.4f;
+        self.box = template.transform.parent as RectTransform;
+        self.boxParent = self.box != null ? self.box.parent as RectTransform : null;
+        self.canvas = panel.GetComponentInParent<Canvas>();
+        if (self.canvas != null) self.canvas = self.canvas.rootCanvas;
+        if (self.box != null) self.boxScale = self.box.localScale;
+
+        float templateHeight = templateRect != null && templateRect.rect.height > 1f ? templateRect.rect.height : 54f;
+        float height = templateHeight * 1.18f;
+        float boxWidth = self.box != null && self.box.rect.width > 1f ? self.box.rect.width : 346f;
+        float width = Mathf.Min(boxWidth * 0.78f, Mathf.Max(templateRect != null ? templateRect.rect.width : 180f, 250f));
+        self.shift = height;
+
+        // Score moves up a little.
+        if (self.box != null)
+        {
+            foreach (Transform child in self.box)
+            {
+                if (!child.name.ToLowerInvariant().Contains("score")) continue;
+                var r = child as RectTransform;
+                if (r != null) r.anchoredPosition += new Vector2(0f, AdsConfig.GameOverScoreRaise);
+            }
+        }
 
         // Restart and every button under it (Home, Exit) move down while Continue shows.
-        if (templateRect != null)
+        if (templateRect != null && self.box != null)
         {
-            foreach (Transform sibling in template.transform.parent)
+            foreach (Transform sibling in self.box)
             {
                 var r = sibling as RectTransform;
                 if (r == null || sibling.GetComponent<Button>() == null) continue;
@@ -132,9 +190,14 @@ public class AdContinueButton : MonoBehaviour
         GameObject copy = Instantiate(template.gameObject, template.transform.parent);
         copy.name = "AdContinueButton";
         var rect = copy.GetComponent<RectTransform>();
-        if (rect != null && templateRect != null) rect.anchoredPosition = templateRect.anchoredPosition;
+        if (rect != null && templateRect != null)
+        {
+            rect.sizeDelta = new Vector2(width, height);
+            // Between the raised score and where Restart was.
+            rect.anchoredPosition = templateRect.anchoredPosition + new Vector2(0f, templateHeight * 0.75f);
+        }
 
-        AddIconAndLabel(copy, height);
+        AddIconAndLabel(copy, width, height);
 
         self.button = copy.GetComponent<Button>();
         // Drop the copied Restart click (persistent calls can't be removed, so
@@ -145,12 +208,12 @@ public class AdContinueButton : MonoBehaviour
         return self;
     }
 
-    static void AddIconAndLabel(GameObject buttonObject, float height)
+    static void AddIconAndLabel(GameObject buttonObject, float width, float height)
     {
         Sprite icon = LoadIcon();
-        float iconHeight = height * 0.62f;
+        float pad = height * 0.16f;
+        float iconHeight = height * 0.6f;
         float iconWidth = icon != null ? iconHeight * icon.rect.width / icon.rect.height : 0f;
-        float pad = height * 0.18f;
 
         if (icon != null)
         {
@@ -167,27 +230,37 @@ public class AdContinueButton : MonoBehaviour
             image.raycastTarget = false;
         }
 
-        // The label sits to the right of the icon.
-        float left = icon != null ? pad + iconWidth + pad * 0.5f : 0f;
+        float left = icon != null ? pad * 2f + iconWidth : pad;
         foreach (var t in buttonObject.GetComponentsInChildren<TMP_Text>(true))
         {
             t.text = AdsConfig.ContinueButtonLabel;
             t.enableAutoSizing = true;
-            ShiftLeftEdge(t.rectTransform, left);
+            t.fontSizeMin = 8f;
+            t.alignment = TextAlignmentOptions.Center;
+            PlaceLabel(t.rectTransform, left, pad, height);
         }
         foreach (var t in buttonObject.GetComponentsInChildren<Text>(true))
         {
             t.text = AdsConfig.ContinueButtonLabel;
             t.resizeTextForBestFit = true;
-            ShiftLeftEdge(t.rectTransform, left);
+            t.resizeTextMinSize = 8;
+            t.resizeTextMaxSize = Mathf.Max(t.fontSize, 26);
+            t.horizontalOverflow = HorizontalWrapMode.Wrap;
+            t.verticalOverflow = VerticalWrapMode.Truncate;
+            t.alignment = TextAnchor.MiddleCenter;
+            PlaceLabel(t.rectTransform, left, pad, height);
         }
     }
 
-    static void ShiftLeftEdge(RectTransform r, float left)
+    // The label fills the button to the right of the icon.
+    static void PlaceLabel(RectTransform r, float left, float right, float height)
     {
-        if (r == null || left <= 0f) return;
-        // Works for stretched and fixed-size labels: move the left edge right.
-        r.offsetMin = new Vector2(r.offsetMin.x + left, r.offsetMin.y);
+        if (r == null) return;
+        r.anchorMin = new Vector2(0f, 0f);
+        r.anchorMax = new Vector2(1f, 1f);
+        r.pivot = new Vector2(0.5f, 0.5f);
+        r.offsetMin = new Vector2(left, height * 0.1f);
+        r.offsetMax = new Vector2(-right, -height * 0.1f);
     }
 
     static Sprite LoadIcon()

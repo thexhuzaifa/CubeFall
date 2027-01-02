@@ -50,7 +50,7 @@ public class AdsManager : MonoBehaviour
     bool bannerWanted;
     bool bannerShown;
     int bannerHeightPx;
-    AdPosition bannerPosition = AdPosition.Top;
+    AdPosition bannerPosition = AdPosition.Bottom;
     int bannerRetry;
 
     InterstitialAd interstitial;
@@ -255,9 +255,9 @@ public class AdsManager : MonoBehaviour
 
     void ApplyBannerForScene(Scene scene)
     {
-        if (scene.buildIndex == AdsConfig.HomeSceneIndex) SetBanner(true, AdPosition.Top);
-        else if (scene.buildIndex == AdsConfig.GameSceneIndex) SetBanner(true, AdPosition.Bottom);
-        else SetBanner(false, bannerPosition);
+        // Banner only on the game screen, at the bottom (no banner on Home).
+        if (scene.buildIndex == AdsConfig.GameSceneIndex) SetBanner(true, AdPosition.Bottom);
+        else SetBanner(false, AdPosition.Bottom);
     }
 
     /// <summary>
