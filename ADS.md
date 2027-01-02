@@ -1,10 +1,12 @@
-# Ads setup (AdMob), Cube Fall v1.8 (9)
+# Ads setup (AdMob), Cube Fall v1.9 (10)
 
 Ads were redone from scratch on Jan 2 2027. All ad code is in three files:
 
 - `Assets/Scripts/AdsManager.cs`: start-up, banner, interstitial, rewarded
 - `Assets/Scripts/AdsConfig.cs`: ad unit IDs and every rule (edit only this)
-- `Assets/Scripts/AdContinueButton.cs`: "Continue (Watch Ad)" button
+- `Assets/Scripts/AdContinueButton.cs`: "Continue" button with the AD icon
+- `Assets/Scripts/BannerSpace.cs`: keeps the game above the bottom banner
+- `Assets/Resources/AdIcon.png`: the AD icon
 
 ## How ads start
 1. AdsManager creates itself before the first scene and stays alive.
@@ -17,9 +19,9 @@ Ads were redone from scratch on Jan 2 2027. All ad code is in three files:
 ## Where ads show
 | Ad | Where |
 |---|---|
-| Banner (adaptive) | Home: top, always. Game: bottom, only on the game over and pause screens (never during play, it would cover the top spikes or the touch areas). |
+| Banner (adaptive) | Home: top. Game: bottom, the whole time. The play area and the left/right touch areas move up so the game starts just above the banner and nothing sits under it. |
 | Interstitial | Game over screen, every 2nd game over, at least 30 s after the last full-screen ad. |
-| Rewarded | "Continue (Watch Ad)" on the game over screen, once per run. Revives the player on a safe platform, score kept. The button shows only while an ad is ready. |
+| Rewarded | "Continue" button with an AD icon, right under the score on the game over screen (Restart, Home, Exit move down). Once per run. Revives the player on a safe platform, score kept. Shows only while an ad is ready. |
 
 ## Ad units (AdMob app "Cube Fall", ca-app-pub-6028427207205871~3195526006)
 - Banner `ca-app-pub-6028427207205871/3860561096`

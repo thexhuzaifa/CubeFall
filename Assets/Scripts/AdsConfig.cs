@@ -16,12 +16,14 @@ public static class AdsConfig
     public const float SdkInitTimeoutSeconds = 5f;
 
     // ---- Banner ----
-    // Home screen (build index 0): banner at the top, always.
-    // Game screen (build index 1): no banner while playing (it would cover the
-    // top spikes or the left/right touch areas); a bottom banner shows only on
-    // the game over and pause screens.
+    // Home screen (build index 0): banner at the top.
+    // Game screen (build index 1): banner at the bottom the whole time. The
+    // play area and the left/right touch areas move up so the game starts
+    // just above the banner and nothing sits under it (see BannerSpace.cs).
     public const int HomeSceneIndex = 0;
     public const int GameSceneIndex = 1;
+    // Small gap between the banner and the game, in inches (about 1.5 mm).
+    public const float BannerGapInches = 0.06f;
 
     // ---- Interstitial ----
     // Shown on the game over screen, on every Nth game over, and never sooner
@@ -30,11 +32,11 @@ public static class AdsConfig
     public const float MinSecondsBetweenInterstitials = 30f;
 
     // ---- Rewarded ----
-    // "Continue (Watch Ad)" on the game over screen, once per run.
-    public const string ContinueButtonLabel = "Continue (Watch Ad)";
-    // Where the Continue button goes, measured up from the Restart button
-    // (between the "Game Over" title and the score).
-    public const float ContinueButtonOffsetY = 148f;
+    // "Continue" button with an AD icon on the game over screen, once per run.
+    // It sits right under the score, where Restart was; Restart, Home and Exit
+    // move down while it shows. The icon is Assets/Resources/AdIcon.png.
+    public const string ContinueButtonLabel = "Continue";
+    public const string ContinueIconResource = "AdIcon";
 
     // ---- Testing ----
     // Devices listed here always get Google test ads (real ad units, marked

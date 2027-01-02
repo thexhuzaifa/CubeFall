@@ -113,8 +113,7 @@ public class Mainplayer : MonoBehaviour
         Time.timeScale = 0;
 
         // Ads on the game over screen (all rules in AdsConfig):
-        // bottom banner, "Continue (Watch Ad)" once per run, interstitial every 2nd game over.
-        AdsManager.SetMenuBanner(true);
+        // "Continue" (rewarded) once per run, interstitial every 2nd game over.
         if (!usedRevive) AdContinueButton.Offer(gameOverUI, "restart", Revive);
         else AdContinueButton.Withdraw(gameOverUI);
         AdsManager.OnGameOver();
@@ -156,7 +155,6 @@ public class Mainplayer : MonoBehaviour
         invulnerableUntil = Time.time + 2f;   // a short grace period after coming back
 
         gameOverUI.SetActive(false);
-        AdsManager.SetMenuBanner(false);
         Time.timeScale = 1;
     }
 

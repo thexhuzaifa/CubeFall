@@ -76,7 +76,6 @@ public class GameManager : MonoBehaviour
     public void paused(){
         pauseBtn.SetActive(false);
         pauseUI.SetActive(true);
-        AdsManager.SetMenuBanner(true);
         AudioListener.volume = 0;
         Time.timeScale=0;
     }
@@ -84,7 +83,6 @@ public class GameManager : MonoBehaviour
     public void resume(){
         
         pauseUI.SetActive(false);
-        AdsManager.SetMenuBanner(false);
         AudioListener.volume = 1;
 
         StartCoroutine(wait1());

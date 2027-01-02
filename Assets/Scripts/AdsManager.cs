@@ -25,7 +25,6 @@ using UnityEngine.SceneManagement;
 ///
 /// Game code calls only:
 ///   AdsManager.OnGameOver()                 game over screen appeared
-///   AdsManager.SetMenuBanner(bool)          pause / game over panel shown or hidden
 ///   AdsManager.ShowRewarded(onReward, onFailed)
 ///   AdsManager.IsRewardedReady
 /// </summary>
@@ -49,6 +48,8 @@ public class AdsManager : MonoBehaviour
     BannerView banner;
     bool bannerLoaded;
     bool bannerWanted;
+    bool bannerShown;
+    int bannerHeightPx;
     AdPosition bannerPosition = AdPosition.Top;
     int bannerRetry;
 
@@ -63,7 +64,6 @@ public class AdsManager : MonoBehaviour
     bool fullScreenShowing;
     float lastFullScreenClosedAt = -9999f;
     int gameOversSinceInterstitial;
-    bool menuPanelOpen;
 
     // --------------------------------------------------------- main thread
 
@@ -246,24 +246,27 @@ public class AdsManager : MonoBehaviour
     void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
         if (mode != LoadSceneMode.Single) return;
-        menuPanelOpen = false;
         ApplyBannerForScene(scene);
+
+        // Game screen: the play area and the bottom controls move up above the banner.
+        if (scene.buildIndex == AdsConfig.GameSceneIndex)
+            new GameObject("BannerSpace").AddComponent<BannerSpace>();
     }
 
     void ApplyBannerForScene(Scene scene)
     {
         if (scene.buildIndex == AdsConfig.HomeSceneIndex) SetBanner(true, AdPosition.Top);
-        else if (scene.buildIndex == AdsConfig.GameSceneIndex) SetBanner(menuPanelOpen, AdPosition.Bottom);
+        else if (scene.buildIndex == AdsConfig.GameSceneIndex) SetBanner(true, AdPosition.Bottom);
         else SetBanner(false, bannerPosition);
     }
 
-    /// <summary>Game scene: call with true when the pause or game over panel opens, false when it closes.</summary>
-    public static void SetMenuBanner(bool panelOpen)
-    {
-        if (instance == null) return;
-        instance.menuPanelOpen = panelOpen;
-        instance.ApplyBannerForScene(SceneManager.GetActiveScene());
-    }
+    /// <summary>
+    /// Height of the banner on screen in pixels, or 0 while no banner is showing
+    /// (not loaded yet, no fill, or hidden). BannerSpace uses it to keep the game
+    /// above the banner.
+    /// </summary>
+    public static int BannerHeightPixels =>
+        instance != null && instance.bannerShown && instance.bannerLoaded ? instance.bannerHeightPx : 0;
 
     void SetBanner(bool wanted, AdPosition position)
     {
@@ -275,6 +278,7 @@ public class AdsManager : MonoBehaviour
             if (!wanted)
             {
                 banner?.Hide();
+                bannerShown = false;
                 return;
             }
 
@@ -289,6 +293,7 @@ public class AdsManager : MonoBehaviour
                 banner.SetPosition(position);
             }
             banner.Show();
+            bannerShown = true;
         });
     }
 
@@ -301,8 +306,10 @@ public class AdsManager : MonoBehaviour
         {
             bannerLoaded = true;
             bannerRetry = 0;
-            Log("Banner loaded");
-            if (!bannerWanted) banner?.Hide();
+            try { bannerHeightPx = Mathf.RoundToInt(banner.GetHeightInPixels()); }
+            catch { bannerHeightPx = 0; }
+            Log("Banner loaded (" + bannerHeightPx + " px high)");
+            if (!bannerWanted) { banner?.Hide(); bannerShown = false; }
         });
         banner.OnBannerAdLoadFailed += error => OnMain(() =>
         {
@@ -313,7 +320,7 @@ public class AdsManager : MonoBehaviour
 
         Log("Banner loading " + BannerId + " (" + bannerPosition + ")");
         banner.LoadAd(new AdRequest());
-        if (!bannerWanted) banner.Hide();
+        if (!bannerWanted) { banner.Hide(); bannerShown = false; }
     }
 
     void ReloadBanner()
