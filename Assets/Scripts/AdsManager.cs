@@ -1,58 +1,80 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
-using UnityEngine;
 using GoogleMobileAds.Api;
 using GoogleMobileAds.Ump.Api;
+using UnityEngine;
 using UnityEngine.SceneManagement;
 
 /// <summary>
-/// One AdMob manager for the whole game.
+/// AdMob for Cube Fall: banner, interstitial and rewarded.
 ///
-/// - Created automatically before the first scene loads and kept alive across
-///   scene loads (DontDestroyOnLoad), so ads work in every scene and a loaded
-///   ad is not thrown away when a level restarts.
-/// - Asks for consent with Google UMP (GDPR / US states) before ads start.
-/// - Keeps one interstitial and one rewarded ad preloaded, retries failed
-///   loads with a growing delay, and logs every load/show error with its code.
-/// - Development builds use Google's test ad units automatically.
+/// Start-up order (the important part):
+///   1. The manager creates itself before the first scene and lives for the
+///      whole app (DontDestroyOnLoad).
+///   2. The Google Mobile Ads SDK is started right away.
+///   3. The consent form (Google UMP / CMP) runs at the same time. Whether it
+///      shows, fails, or never answers, it does NOT hold ads back.
+///   4. Ads start loading when the SDK says it is ready, or after
+///      AdsConfig.SdkInitTimeoutSeconds even if it never answers.
+///   5. Failed loads retry by themselves (5 s, 10 s, 20 s, 40 s, then 60 s).
 ///
-/// Game code only calls the static helpers:
-///   AdsManager.OnGameOver();          // on the game over / respawn screen
-///   AdsManager.OnLevelComplete();     // on the level complete screen
-///   AdsManager.ShowRewarded(onReward, onUnavailable);
+/// Every step is logged with the tag [AdsManager]:
+///   adb logcat -s Unity | findstr AdsManager      (Windows)
+///   adb logcat -s Unity | grep AdsManager         (Mac / Linux)
+///
+/// Game code calls only:
+///   AdsManager.OnGameOver()                 game over screen appeared
+///   AdsManager.SetMenuBanner(bool)          pause / game over panel shown or hidden
+///   AdsManager.ShowRewarded(onReward, onFailed)
 ///   AdsManager.IsRewardedReady
 /// </summary>
 public class AdsManager : MonoBehaviour
 {
     const string Tag = "[AdsManager] ";
 
-    // Google's official test ad units (safe to click, never earn money).
-    const string TestInterstitialId = "ca-app-pub-3940256099942544/1033173712";
-    const string TestRewardedId = "ca-app-pub-3940256099942544/5224354917";
-    const string TestBannerId = "ca-app-pub-3940256099942544/9214589741";
+    // Google's public sample units (never earn money, always fill).
+    const string SampleBannerId = "ca-app-pub-3940256099942544/9214589741";
+    const string SampleInterstitialId = "ca-app-pub-3940256099942544/1033173712";
+    const string SampleRewardedId = "ca-app-pub-3940256099942544/5224354917";
 
-    public static AdsManager Instance { get; private set; }
+    static AdsManager instance;
+
+    // ------------------------------------------------------------------ state
+
+    bool sdkInitCalled;
+    bool sdkReady;        // SDK answered the init call
+    bool loadingStarted;  // ads may load (SDK ready, or timeout passed)
+
+    BannerView banner;
+    bool bannerLoaded;
+    bool bannerWanted;
+    AdPosition bannerPosition = AdPosition.Top;
+    int bannerRetry;
 
     InterstitialAd interstitial;
-    RewardedAd rewarded;
-    BannerView banner;
-
-    bool sdkStarted;
     bool interstitialLoading;
-    bool rewardedLoading;
     int interstitialRetry;
+
+    RewardedAd rewarded;
+    bool rewardedLoading;
     int rewardedRetry;
-    int gameOversSinceLastAd;
-    float lastFullScreenAdTime = -9999f;
-    bool fullScreenAdShowing;
 
-    // Consent (UMP) callbacks can arrive on an Android thread; Unity and ad calls
-    // are queued here and run on Unity's main thread in Update().
-    static readonly Queue<Action> mainThreadQueue = new Queue<Action>();
+    bool fullScreenShowing;
+    float lastFullScreenClosedAt = -9999f;
+    int gameOversSinceInterstitial;
+    bool menuPanelOpen;
 
-    static void RunOnMainThread(Action action)
+    // --------------------------------------------------------- main thread
+
+    // SDK and consent callbacks can arrive on an Android thread. Everything
+    // they do is queued and run here, on Unity's main thread.
+    static readonly Queue<Action> queue = new Queue<Action>();
+
+    static void OnMain(Action action)
     {
-        lock (mainThreadQueue) mainThreadQueue.Enqueue(action);
+        if (action == null) return;
+        lock (queue) queue.Enqueue(action);
     }
 
     void Update()
@@ -60,159 +82,139 @@ public class AdsManager : MonoBehaviour
         while (true)
         {
             Action next;
-            lock (mainThreadQueue)
+            lock (queue)
             {
-                if (mainThreadQueue.Count == 0) return;
-                next = mainThreadQueue.Dequeue();
+                if (queue.Count == 0) return;
+                next = queue.Dequeue();
             }
             try { next(); }
-            catch (Exception e) { Debug.LogError(Tag + "Main thread action failed: " + e); }
+            catch (Exception e) { Debug.LogError(Tag + "Callback error: " + e); }
         }
     }
+
+    // ------------------------------------------------------------ lifetime
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
-    static void Bootstrap()
+    static void CreateOnLaunch()
     {
-        if (Instance != null) return;
+        if (instance != null) return;
         var go = new GameObject("AdsManager");
         DontDestroyOnLoad(go);
-        Instance = go.AddComponent<AdsManager>();
-    }
-
-    static bool UseTestAds => AdsConfig.ForceTestAds || Debug.isDebugBuild;
-
-    static string InterstitialId
-    {
-        get
-        {
-#if UNITY_ANDROID
-            return UseTestAds ? TestInterstitialId : AdsConfig.AndroidInterstitialId;
-#else
-            return "unused";
-#endif
-        }
-    }
-
-    static string RewardedId
-    {
-        get
-        {
-#if UNITY_ANDROID
-            if (UseTestAds) return TestRewardedId;
-            // No real rewarded unit yet: no rewarded ads in release builds
-            // (the "Continue" button stays hidden instead of showing test ads).
-            return string.IsNullOrEmpty(AdsConfig.AndroidRewardedId) ? null : AdsConfig.AndroidRewardedId;
-#else
-            return null;
-#endif
-        }
-    }
-
-    static string BannerId
-    {
-        get
-        {
-#if UNITY_ANDROID
-            if (UseTestAds) return TestBannerId;
-            return string.IsNullOrEmpty(AdsConfig.AndroidBannerId) ? null : AdsConfig.AndroidBannerId;
-#else
-            return null;
-#endif
-        }
+        instance = go.AddComponent<AdsManager>();
     }
 
     void Awake()
     {
-        if (Instance != null && Instance != this)
+        if (instance != null && instance != this)
         {
             Destroy(gameObject);
             return;
         }
-        Instance = this;
+        instance = this;
         DontDestroyOnLoad(gameObject);
         SceneManager.sceneLoaded += OnSceneLoaded;
     }
 
     void OnDestroy()
     {
-        if (Instance == this) SceneManager.sceneLoaded -= OnSceneLoaded;
+        if (instance == this) SceneManager.sceneLoaded -= OnSceneLoaded;
     }
 
     void Start()
     {
-        // Every ad callback (loaded, closed, reward) comes back on Unity's main
-        // thread, so game code and Unity APIs can be used safely inside them.
-        Debug.Log(Tag + "AdsManager started" + (UseTestAds ? " (TEST ads)" : ""));
-        MobileAds.RaiseAdEventsOnUnityMainThread = true;
-        try { RequestConsentThenStart(); }
-        catch (Exception e)
+        Log("Starting. App " + Application.identifier + " v" + Application.version +
+            (UseSampleUnits ? " | SAMPLE ad units" : " | real ad units"));
+
+        SafeRun("test devices", ApplyTestDevices);
+        SafeRun("SDK init", InitSdk);
+        StartCoroutine(InitTimeout());
+        SafeRun("consent", StartConsent);   // runs alongside, never blocks ads
+    }
+
+    // ------------------------------------------------------------ SDK start
+
+    static bool UseSampleUnits => AdsConfig.ForceSampleAdUnits || Debug.isDebugBuild;
+
+    static string BannerId => UseSampleUnits ? SampleBannerId : AdsConfig.AndroidBannerId;
+    static string InterstitialId => UseSampleUnits ? SampleInterstitialId : AdsConfig.AndroidInterstitialId;
+    static string RewardedId => UseSampleUnits ? SampleRewardedId : AdsConfig.AndroidRewardedId;
+
+    void ApplyTestDevices()
+    {
+        if (!AdsConfig.RegisterTestDevices || AdsConfig.TestDeviceIds.Length == 0) return;
+        MobileAds.SetRequestConfiguration(new RequestConfiguration
         {
-            Debug.LogError(Tag + "Consent step crashed, starting ads anyway: " + e.Message);
-            StartSdk();
+            TestDeviceIds = new List<string>(AdsConfig.TestDeviceIds)
+        });
+        Log("Test devices registered: " + string.Join(", ", AdsConfig.TestDeviceIds));
+    }
+
+    void InitSdk()
+    {
+        if (sdkInitCalled) return;
+        sdkInitCalled = true;
+        Log("Initializing Google Mobile Ads SDK");
+        MobileAds.Initialize(status => OnMain(() =>
+        {
+            sdkReady = true;
+            int adapters = 0;
+            try
+            {
+                var map = status?.getAdapterStatusMap();
+                if (map != null) adapters = map.Count;
+            }
+            catch { }
+            Log("SDK initialized (" + adapters + " adapters)");
+            StartLoading("SDK ready");
+        }));
+    }
+
+    IEnumerator InitTimeout()
+    {
+        yield return new WaitForSecondsRealtime(AdsConfig.SdkInitTimeoutSeconds);
+        if (!sdkReady)
+        {
+            LogWarn("SDK did not answer in " + AdsConfig.SdkInitTimeoutSeconds +
+                    " s, loading ads anyway");
+            StartLoading("timeout");
         }
     }
 
-    // ---------------------------------------------------------------- consent
-
-    void RequestConsentThenStart()
+    void StartLoading(string why)
     {
-        // If consent was already given in an earlier session, ads can start
-        // right away while the consent info refreshes in the background.
-        if (SafeCanRequestAds()) StartSdk();
+        if (loadingStarted) return;
+        loadingStarted = true;
+        Log("Loading ads (" + why + ")");
+        LoadInterstitial();
+        LoadRewarded();
+        ApplyBannerForScene(SceneManager.GetActiveScene());
+    }
 
-        // Safety net: if the consent step never answers (seen on some devices),
-        // start the ad SDK anyway after a few seconds instead of showing no ads.
-        StartCoroutine(ConsentTimeout());
+    // -------------------------------------------------------------- consent
 
-        Debug.Log(Tag + "Requesting consent info");
-        var request = new ConsentRequestParameters();
-        ConsentInformation.Update(request, (FormError updateError) => RunOnMainThread(() =>
+    void StartConsent()
+    {
+        Log("Consent: requesting info");
+        ConsentInformation.Update(new ConsentRequestParameters(), updateError => OnMain(() =>
         {
             if (updateError != null)
             {
-                Debug.LogWarning(Tag + "Consent info update failed: " + updateError.Message);
-                // No consent info (offline, or no message set up in AdMob):
-                // still start the SDK so ads are not blocked for everyone.
-                StartSdk();
+                LogWarn("Consent: info update failed (" + updateError.Message + "). Ads continue.");
                 return;
             }
 
-            Debug.Log(Tag + "Consent info updated, status " + ConsentInformation.ConsentStatus);
-            ConsentForm.LoadAndShowConsentFormIfRequired((FormError formError) => RunOnMainThread(() =>
+            Log("Consent: status " + ConsentInformation.ConsentStatus);
+            ConsentForm.LoadAndShowConsentFormIfRequired(formError => OnMain(() =>
             {
-                Debug.Log(Tag + "Consent form step finished");
                 if (formError != null)
-                    Debug.LogWarning(Tag + "Consent form error: " + formError.Message);
-
-                if (SafeCanRequestAds()) StartSdk();
-                else Debug.Log(Tag + "User has not allowed ads yet; ads stay off.");
+                    LogWarn("Consent: form error (" + formError.Message + "). Ads continue.");
+                else
+                    Log("Consent: done, status " + ConsentInformation.ConsentStatus);
             }));
         }));
     }
 
-    const float ConsentTimeoutSeconds = 6f;
-
-    System.Collections.IEnumerator ConsentTimeout()
-    {
-        yield return new WaitForSecondsRealtime(ConsentTimeoutSeconds);
-        if (!sdkStarted)
-        {
-            Debug.LogWarning(Tag + "Consent step did not finish in " + ConsentTimeoutSeconds + " s, starting ads anyway");
-            StartSdk();
-        }
-    }
-
-    static bool SafeCanRequestAds()
-    {
-        try { return ConsentInformation.CanRequestAds(); }
-        catch (Exception e)
-        {
-            Debug.LogWarning(Tag + "CanRequestAds failed: " + e.Message);
-            return false;
-        }
-    }
-
-    /// <summary>True when the privacy settings button must be shown (EEA / UK users).</summary>
+    /// <summary>True for users (EEA / UK) who must be able to change their consent.</summary>
     public static bool PrivacyOptionsRequired
     {
         get
@@ -226,274 +228,350 @@ public class AdsManager : MonoBehaviour
         }
     }
 
-    /// <summary>Hook this to a "Privacy settings" button on the home screen.</summary>
+    /// <summary>Opens the consent form again (for a "Privacy settings" button).</summary>
     public static void ShowPrivacyOptions()
     {
-        ConsentForm.ShowPrivacyOptionsForm((FormError error) =>
+        try
         {
-            if (error != null) Debug.LogWarning(Tag + "Privacy options error: " + error.Message);
-        });
+            ConsentForm.ShowPrivacyOptionsForm(error =>
+            {
+                if (error != null) OnMain(() => LogWarn("Privacy options error: " + error.Message));
+            });
+        }
+        catch (Exception e) { LogWarn("Privacy options failed: " + e.Message); }
     }
 
-    // -------------------------------------------------------------- SDK start
-
-    void StartSdk()
-    {
-        if (sdkStarted) return;
-        sdkStarted = true;
-
-        Debug.Log(Tag + "Initializing Google Mobile Ads" + (UseTestAds ? " (TEST ads)" : ""));
-        MobileAds.Initialize(status => RunOnMainThread(() =>
-        {
-            Debug.Log(Tag + "Google Mobile Ads initialized, loading ads");
-            LoadInterstitial();
-            LoadRewarded();
-            UpdateBannerForScene(SceneManager.GetActiveScene());
-        }));
-    }
-
-    // ----------------------------------------------------------------- banner
-    // Banners only on menu scenes (AdsConfig.BannerSceneIndexes), at the top,
-    // away from the play buttons, never during gameplay.
+    // --------------------------------------------------------------- banner
 
     void OnSceneLoaded(Scene scene, LoadSceneMode mode)
     {
-        if (mode == LoadSceneMode.Single) UpdateBannerForScene(scene);
+        if (mode != LoadSceneMode.Single) return;
+        menuPanelOpen = false;
+        ApplyBannerForScene(scene);
     }
 
-    void UpdateBannerForScene(Scene scene)
+    void ApplyBannerForScene(Scene scene)
     {
-        if (!sdkStarted) return;
-        bool wanted = Array.IndexOf(AdsConfig.BannerSceneIndexes, scene.buildIndex) >= 0;
-        string id = BannerId;
-
-        if (!wanted || string.IsNullOrEmpty(id))
-        {
-            banner?.Hide();
-            return;
-        }
-
-        if (banner == null)
-        {
-            AdSize size = AdSize.GetCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(AdSize.FullWidth);
-            banner = new BannerView(id, size, AdPosition.Top);
-            banner.OnBannerAdLoaded += () => Debug.Log(Tag + "Banner loaded");
-            banner.OnBannerAdLoadFailed += (LoadAdError error) => LogLoadError("Banner", error);
-            Debug.Log(Tag + "Loading banner " + id);
-            banner.LoadAd(new AdRequest());
-        }
-        banner.Show();
+        if (scene.buildIndex == AdsConfig.HomeSceneIndex) SetBanner(true, AdPosition.Top);
+        else if (scene.buildIndex == AdsConfig.GameSceneIndex) SetBanner(menuPanelOpen, AdPosition.Bottom);
+        else SetBanner(false, bannerPosition);
     }
 
-    // ---------------------------------------------------------- interstitial
+    /// <summary>Game scene: call with true when the pause or game over panel opens, false when it closes.</summary>
+    public static void SetMenuBanner(bool panelOpen)
+    {
+        if (instance == null) return;
+        instance.menuPanelOpen = panelOpen;
+        instance.ApplyBannerForScene(SceneManager.GetActiveScene());
+    }
+
+    void SetBanner(bool wanted, AdPosition position)
+    {
+        bannerWanted = wanted;
+        if (!loadingStarted) return;   // applied again once loading starts
+
+        SafeRun("banner", () =>
+        {
+            if (!wanted)
+            {
+                banner?.Hide();
+                return;
+            }
+
+            if (banner == null)
+            {
+                bannerPosition = position;
+                CreateAndLoadBanner();
+            }
+            else if (position != bannerPosition)
+            {
+                bannerPosition = position;
+                banner.SetPosition(position);
+            }
+            banner.Show();
+        });
+    }
+
+    void CreateAndLoadBanner()
+    {
+        AdSize size = AdSize.GetCurrentOrientationAnchoredAdaptiveBannerAdSizeWithWidth(AdSize.FullWidth);
+        banner = new BannerView(BannerId, size, bannerPosition);
+
+        banner.OnBannerAdLoaded += () => OnMain(() =>
+        {
+            bannerLoaded = true;
+            bannerRetry = 0;
+            Log("Banner loaded");
+            if (!bannerWanted) banner?.Hide();
+        });
+        banner.OnBannerAdLoadFailed += error => OnMain(() =>
+        {
+            LogLoadError("Banner", error);
+            if (!bannerLoaded) Retry(ref bannerRetry, "Banner", ReloadBanner);
+        });
+        banner.OnAdPaid += value => OnMain(() => Log("Banner paid event"));
+
+        Log("Banner loading " + BannerId + " (" + bannerPosition + ")");
+        banner.LoadAd(new AdRequest());
+        if (!bannerWanted) banner.Hide();
+    }
+
+    void ReloadBanner()
+    {
+        if (banner == null || bannerLoaded) return;
+        Log("Banner loading again");
+        SafeRun("banner reload", () => banner.LoadAd(new AdRequest()));
+    }
+
+    // --------------------------------------------------------- interstitial
 
     void LoadInterstitial()
     {
-        if (!sdkStarted)
-        {
-            Debug.Log(Tag + "Ad SDK not started yet, interstitial will load after it starts");
-            return;
-        }
-        if (interstitialLoading) return;
+        if (!loadingStarted || interstitialLoading) return;
         if (interstitial != null && interstitial.CanShowAd()) return;
 
         interstitialLoading = true;
         string id = InterstitialId;
-        Debug.Log(Tag + "Loading interstitial " + id);
+        Log("Interstitial loading " + id);
 
-        InterstitialAd.Load(id, new AdRequest(), (InterstitialAd ad, LoadAdError error) =>
-        {
-            interstitialLoading = false;
+        SafeRun("interstitial load", () =>
+            InterstitialAd.Load(id, new AdRequest(), (ad, error) => OnMain(() =>
+            {
+                interstitialLoading = false;
+                if (error != null || ad == null)
+                {
+                    LogLoadError("Interstitial", error);
+                    Retry(ref interstitialRetry, "Interstitial", LoadInterstitial);
+                    return;
+                }
 
-            if (error != null || ad == null)
-            {
-                LogLoadError("Interstitial", error);
-                RetryLater(ref interstitialRetry, LoadInterstitial);
-                return;
-            }
+                interstitialRetry = 0;
+                interstitial?.Destroy();
+                interstitial = ad;
+                Log("Interstitial loaded");
 
-            Debug.Log(Tag + "Interstitial loaded");
-            interstitialRetry = 0;
-            interstitial?.Destroy();
-            interstitial = ad;
-
-            ad.OnAdFullScreenContentOpened += () =>
-            {
-                fullScreenAdShowing = true;
-            };
-            ad.OnAdFullScreenContentClosed += () =>
-            {
-                Debug.Log(Tag + "Interstitial closed");
-                fullScreenAdShowing = false;
-                lastFullScreenAdTime = Time.realtimeSinceStartup;
-                ad.Destroy();
-                if (interstitial == ad) interstitial = null;
-                LoadInterstitial();
-            };
-            ad.OnAdFullScreenContentFailed += (AdError showError) =>
-            {
-                Debug.LogError(Tag + "Interstitial failed to show: " +
-                               (showError != null ? showError.GetCode() + " " + showError.GetMessage() : "unknown"));
-                fullScreenAdShowing = false;
-                ad.Destroy();
-                if (interstitial == ad) interstitial = null;
-                LoadInterstitial();
-            };
-        });
+                ad.OnAdFullScreenContentOpened += () => OnMain(() => Log("Interstitial opened"));
+                ad.OnAdFullScreenContentClosed += () => OnMain(() =>
+                {
+                    Log("Interstitial closed");
+                    FullScreenFinished();
+                    DropInterstitial(ad);
+                });
+                ad.OnAdFullScreenContentFailed += showError => OnMain(() =>
+                {
+                    LogError("Interstitial could not show: " + Describe(showError));
+                    FullScreenFinished();
+                    DropInterstitial(ad);
+                });
+            })),
+            onFail: () => { interstitialLoading = false; Retry(ref interstitialRetry, "Interstitial", LoadInterstitial); });
     }
 
-    bool CooldownPassed =>
-        Time.realtimeSinceStartup - lastFullScreenAdTime >= AdsConfig.MinSecondsBetweenInterstitials;
+    void DropInterstitial(InterstitialAd ad)
+    {
+        ad.Destroy();
+        if (interstitial == ad) interstitial = null;
+        LoadInterstitial();
+    }
+
+    /// <summary>Call when the game over screen appears.</summary>
+    public static void OnGameOver()
+    {
+        if (instance == null) return;
+        var self = instance;
+        self.gameOversSinceInterstitial++;
+
+        if (self.gameOversSinceInterstitial < AdsConfig.InterstitialEveryNGameOvers)
+        {
+            Log("Game over " + self.gameOversSinceInterstitial + "/" +
+                AdsConfig.InterstitialEveryNGameOvers + ", no interstitial this time");
+            return;
+        }
+
+        if (self.TryShowInterstitial("game over"))
+            self.gameOversSinceInterstitial = 0;
+        // If it was not ready, the next game over tries again.
+    }
 
     bool TryShowInterstitial(string reason)
     {
-        if (fullScreenAdShowing) return false;
+        if (fullScreenShowing) return false;
 
-        if (!CooldownPassed)
+        float since = Time.realtimeSinceStartup - lastFullScreenClosedAt;
+        if (since < AdsConfig.MinSecondsBetweenInterstitials)
         {
-            Debug.Log(Tag + "Interstitial skipped (" + reason + "): cooldown");
+            Log("Interstitial skipped (" + reason + "): last ad was " + Mathf.RoundToInt(since) + " s ago");
             return false;
         }
 
         if (interstitial == null || !interstitial.CanShowAd())
         {
-            Debug.Log(Tag + "Interstitial not ready (" + reason + "), loading one");
+            Log("Interstitial not ready (" + reason + ")" + (interstitialLoading ? ", still loading" : ", loading now"));
             LoadInterstitial();
             return false;
         }
 
-        Debug.Log(Tag + "Showing interstitial (" + reason + ")");
-        fullScreenAdShowing = true;
-        interstitial.Show();
+        Log("Interstitial showing (" + reason + ")");
+        fullScreenShowing = true;
+        try { interstitial.Show(); }
+        catch (Exception e)
+        {
+            LogError("Interstitial show crashed: " + e.Message);
+            fullScreenShowing = false;
+            return false;
+        }
         return true;
     }
 
-    /// <summary>Call when the game over (or respawn) screen appears.</summary>
-    public static void OnGameOver()
-    {
-        if (Instance == null) return;
-        Instance.gameOversSinceLastAd++;
-
-        if (Instance.gameOversSinceLastAd < AdsConfig.InterstitialEveryNGameOvers) return;
-
-        // The counter only resets when an ad is really shown, so a slow load
-        // does not cost a whole extra round of game overs.
-        if (Instance.TryShowInterstitial("game over"))
-            Instance.gameOversSinceLastAd = 0;
-    }
-
-    /// <summary>Call when a level complete screen appears.</summary>
-    public static void OnLevelComplete()
-    {
-        if (Instance == null) return;
-        if (Instance.TryShowInterstitial("level complete"))
-            Instance.gameOversSinceLastAd = 0;
-    }
-
-    // --------------------------------------------------------------- rewarded
+    // -------------------------------------------------------------- rewarded
 
     void LoadRewarded()
     {
-        if (!sdkStarted || rewardedLoading) return;
+        if (!loadingStarted || rewardedLoading) return;
         if (rewarded != null && rewarded.CanShowAd()) return;
 
-        string id = RewardedId;
-        if (string.IsNullOrEmpty(id)) return;
         rewardedLoading = true;
-        Debug.Log(Tag + "Loading rewarded " + id);
+        string id = RewardedId;
+        Log("Rewarded loading " + id);
 
-        RewardedAd.Load(id, new AdRequest(), (RewardedAd ad, LoadAdError error) =>
-        {
-            rewardedLoading = false;
-
-            if (error != null || ad == null)
+        SafeRun("rewarded load", () =>
+            RewardedAd.Load(id, new AdRequest(), (ad, error) => OnMain(() =>
             {
-                LogLoadError("Rewarded", error);
-                RetryLater(ref rewardedRetry, LoadRewarded);
-                return;
-            }
+                rewardedLoading = false;
+                if (error != null || ad == null)
+                {
+                    LogLoadError("Rewarded", error);
+                    Retry(ref rewardedRetry, "Rewarded", LoadRewarded);
+                    return;
+                }
 
-            Debug.Log(Tag + "Rewarded loaded");
-            rewardedRetry = 0;
-            rewarded?.Destroy();
-            rewarded = ad;
-        });
+                rewardedRetry = 0;
+                rewarded?.Destroy();
+                rewarded = ad;
+                Log("Rewarded loaded");
+            })),
+            onFail: () => { rewardedLoading = false; Retry(ref rewardedRetry, "Rewarded", LoadRewarded); });
     }
 
     public static bool IsRewardedReady =>
-        Instance != null && Instance.rewarded != null && Instance.rewarded.CanShowAd();
+        instance != null && !instance.fullScreenShowing &&
+        instance.rewarded != null && instance.rewarded.CanShowAd();
 
     /// <summary>
     /// Shows a rewarded ad. onReward runs only if the player watched it to the
-    /// end. onUnavailable runs if no ad could be shown.
+    /// end; onFailed runs if nothing could be shown or the player closed early.
+    /// Both run on the main thread, after the ad is closed.
     /// </summary>
-    public static void ShowRewarded(Action onReward, Action onUnavailable = null)
+    public static void ShowRewarded(Action onReward, Action onFailed = null)
     {
-        if (!IsRewardedReady || Instance.fullScreenAdShowing)
+        if (instance == null) { onFailed?.Invoke(); return; }
+        var self = instance;
+
+        if (!IsRewardedReady)
         {
-            Debug.Log(Tag + "Rewarded not ready");
-            if (Instance != null) Instance.LoadRewarded();
-            onUnavailable?.Invoke();
+            Log("Rewarded not ready");
+            self.LoadRewarded();
+            onFailed?.Invoke();
             return;
         }
 
-        var self = Instance;
         var ad = self.rewarded;
         bool earned = false;
 
-        ad.OnAdFullScreenContentClosed += () =>
+        ad.OnAdFullScreenContentOpened += () => OnMain(() => Log("Rewarded opened"));
+        ad.OnAdFullScreenContentClosed += () => OnMain(() =>
         {
-            self.fullScreenAdShowing = false;
-            // A rewarded ad also counts as a break, so no interstitial right after it.
-            self.lastFullScreenAdTime = Time.realtimeSinceStartup;
-            ad.Destroy();
-            if (self.rewarded == ad) self.rewarded = null;
-            self.LoadRewarded();
+            Log("Rewarded closed, reward earned: " + earned);
+            self.FullScreenFinished();
+            self.DropRewarded(ad);
             if (earned) onReward?.Invoke();
-        };
-        ad.OnAdFullScreenContentFailed += (AdError showError) =>
+            else onFailed?.Invoke();
+        });
+        ad.OnAdFullScreenContentFailed += showError => OnMain(() =>
         {
-            Debug.LogError(Tag + "Rewarded failed to show: " +
-                           (showError != null ? showError.GetCode() + " " + showError.GetMessage() : "unknown"));
-            self.fullScreenAdShowing = false;
-            ad.Destroy();
-            if (self.rewarded == ad) self.rewarded = null;
-            self.LoadRewarded();
-            onUnavailable?.Invoke();
-        };
+            LogError("Rewarded could not show: " + Describe(showError));
+            self.FullScreenFinished();
+            self.DropRewarded(ad);
+            onFailed?.Invoke();
+        });
 
-        Debug.Log(Tag + "Showing rewarded");
-        self.fullScreenAdShowing = true;
-        ad.Show((Reward reward) => { earned = true; });
+        Log("Rewarded showing");
+        self.fullScreenShowing = true;
+        try
+        {
+            ad.Show(reward => OnMain(() =>
+            {
+                earned = true;
+                Log("Reward earned");
+            }));
+        }
+        catch (Exception e)
+        {
+            LogError("Rewarded show crashed: " + e.Message);
+            self.fullScreenShowing = false;
+            onFailed?.Invoke();
+        }
     }
 
-    // ---------------------------------------------------------------- helpers
+    void DropRewarded(RewardedAd ad)
+    {
+        ad.Destroy();
+        if (rewarded == ad) rewarded = null;
+        LoadRewarded();
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    void FullScreenFinished()
+    {
+        fullScreenShowing = false;
+        lastFullScreenClosedAt = Time.realtimeSinceStartup;
+    }
+
+    void Retry(ref int count, string format, Action load)
+    {
+        count++;
+        // 5, 10, 20, 40, then every 60 seconds.
+        float delay = Mathf.Min(60f, 5f * Mathf.Pow(2f, count - 1));
+        Log(format + " retry #" + count + " in " + delay + " s");
+        StartCoroutine(RetryAfter(delay, load));
+    }
+
+    IEnumerator RetryAfter(float delay, Action load)
+    {
+        // Realtime: the game pauses with Time.timeScale = 0.
+        yield return new WaitForSecondsRealtime(delay);
+        SafeRun("retry", load);
+    }
+
+    static void SafeRun(string what, Action action, Action onFail = null)
+    {
+        try { action(); }
+        catch (Exception e)
+        {
+            LogError(what + " failed: " + e);
+            try { onFail?.Invoke(); } catch { }
+        }
+    }
 
     static void LogLoadError(string format, LoadAdError error)
     {
         if (error == null)
         {
-            Debug.LogError(Tag + format + " load failed: no ad returned");
+            LogError(format + " load failed: no ad and no error");
             return;
         }
-        // Common codes: 0 internal, 1 invalid request (bad ID), 2 network,
-        // 3 no fill (no ad available right now / new app / limited serving).
-        Debug.LogError(Tag + format + " load failed: code " + error.GetCode() + " - " + error.GetMessage() +
-                       " | response: " + error.GetResponseInfo());
+        // Codes: 0 internal, 1 invalid request (wrong ID or app ID),
+        // 2 network, 3 no fill (AdMob had no ad: new app, limits, caps).
+        string response = "";
+        try { response = " | " + error.GetResponseInfo(); } catch { }
+        LogError(format + " load failed: code " + error.GetCode() + " " + error.GetMessage() + response);
     }
 
-    void RetryLater(ref int retryCount, Action load)
-    {
-        retryCount++;
-        // 4s, 8s, 16s, 32s, then every 64s.
-        float delay = Mathf.Pow(2, Mathf.Clamp(retryCount + 1, 2, 6));
-        StartCoroutine(RetryRoutine(delay, load));
-    }
+    static string Describe(AdError error) =>
+        error == null ? "unknown" : error.GetCode() + " " + error.GetMessage();
 
-    System.Collections.IEnumerator RetryRoutine(float delay, Action load)
-    {
-        // Realtime, because the games pause with Time.timeScale = 0.
-        yield return new WaitForSecondsRealtime(delay);
-        load();
-    }
+    static void Log(string message) => Debug.Log(Tag + message);
+    static void LogWarn(string message) => Debug.LogWarning(Tag + message);
+    static void LogError(string message) => Debug.LogError(Tag + message);
 }

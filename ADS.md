@@ -1,25 +1,40 @@
-# Ads setup (AdMob)
+# Ads setup (AdMob), Cube Fall v1.8 (9)
 
-All ad code is in `Assets/Scripts/AdsManager.cs`; IDs and limits in `Assets/Scripts/AdsConfig.cs`.
+Ads were redone from scratch on Jan 2 2027. All ad code is in three files:
 
-- AdsManager creates itself at startup and stays alive in every scene, so a
-  loaded ad is no longer thrown away when a level restarts.
-- Consent (GDPR / US states) is asked with Google UMP before ads start.
-- Interstitial: every 2nd game over, at least 45 s apart (AdsConfig).
-- Failed loads retry automatically; every load/show error is logged with
-  `[AdsManager]` and its error code (`adb logcat -s Unity`).
-- Rewarded: "Continue (Watch Ad)" on the game over screen, once per run,
-  revives the player on a safe platform with the score kept.
-- Banner: top of the Home screen only.
-- Development Build = Google test ads automatically. Release = real IDs.
+- `Assets/Scripts/AdsManager.cs`: start-up, banner, interstitial, rewarded
+- `Assets/Scripts/AdsConfig.cs`: ad unit IDs and every rule (edit only this)
+- `Assets/Scripts/AdContinueButton.cs`: "Continue (Watch Ad)" button
 
-## Still to do in AdMob
-1. Done: Rewarded and Banner unit IDs are in `AdsConfig.cs` (Dec 31 2026).
-2. Privacy & messaging: create a **GDPR message** (and US states message) for
-   this app so the consent form can show.
-3. Put `app-ads.txt` (in this repo) at the root of the developer website that
-   is listed on the Google Play store page.
+## How ads start
+1. AdsManager creates itself before the first scene and stays alive.
+2. The Google Mobile Ads SDK starts right away.
+3. The consent form (Google UMP) runs at the same time. Shown, failed or
+   never answering, it does not hold ads back.
+4. Ads load as soon as the SDK is ready, or after 5 s even if it never answers.
+5. Failed loads retry by themselves: 5 s, 10 s, 20 s, 40 s, then every 60 s.
+
+## Where ads show
+| Ad | Where |
+|---|---|
+| Banner (adaptive) | Home: top, always. Game: bottom, only on the game over and pause screens (never during play, it would cover the top spikes or the touch areas). |
+| Interstitial | Game over screen, every 2nd game over, at least 30 s after the last full-screen ad. |
+| Rewarded | "Continue (Watch Ad)" on the game over screen, once per run. Revives the player on a safe platform, score kept. The button shows only while an ad is ready. |
+
+## Ad units (AdMob app "Cube Fall", ca-app-pub-6028427207205871~3195526006)
+- Banner `ca-app-pub-6028427207205871/3860561096`
+- Interstitial `ca-app-pub-6028427207205871/4188063531`
+- Rewarded `ca-app-pub-6028427207205871/3812459631`
+
+## Testing
+- The developer's phone (`502AE7752B379BBA8EC6D033FCC8FA22`) is a test device:
+  it gets "Test Ad" ads from the real units. Every other phone gets real ads.
+  Add more phones in `AdsConfig.TestDeviceIds`.
+- Development Build = Google sample ad units on every phone.
+- Logs: `adb logcat -s Unity` and look for `[AdsManager]`.
+  Load errors show the code: 0 internal, 1 wrong ID, 2 network, 3 no fill.
 
 ## Build
-Unity 6000.2.13f1, Android. Signing keystore is NOT in this repo (keep it and
-its password private). Bump Version / Bundle Version Code before each upload.
+Unity 6000.2.13f1 project (Unity Cloud target uses 6000.3.31f1), Android.
+Signing keystore is NOT in this repo. Bump Version / Bundle Version Code
+before each upload.
